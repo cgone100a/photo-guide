@@ -167,6 +167,14 @@ function amount(key,o){
   if(key==='back'||key==='closer')return {n:1,unit:'걸음'};
   return v===null?null:{n:v,unit:'도'};
 }
+function clean(faces){
+  const area=f=>(f.x1-f.x0)*(f.y1-f.y0), kept=[];
+  for(const f of [...faces].sort((a,b)=>area(b)-area(a))){
+    const dup=kept.some(k=>Math.hypot(k.cx-f.cx,k.cy-f.cy)<Math.max(k.x1-k.x0,k.y1-k.y0)*0.8);
+    if(!dup&&(!kept.length||area(f)>area(kept[0])*0.25))kept.push(f);
+  }
+  return kept;
+}
 function horizon(d,w,h){
   const g=i=>d[i*4]*0.3+d[i*4+1]*0.59+d[i*4+2]*0.11;
   const row=[];
@@ -250,11 +258,11 @@ function drawBox(){
 }
 function findFaces(v,now){
   if(!detector)return [];
-  return detector.detectForVideo(v,now).detections.map(d=>{
+  return clean(detector.detectForVideo(v,now).detections.map(d=>{
     const b=d.boundingBox, x0=b.originX/v.videoWidth, y0=b.originY/v.videoHeight,
       x1=x0+b.width/v.videoWidth, y1=y0+b.height/v.videoHeight;
     return {x0,y0,x1,y1,cx:(x0+x1)/2,cy:(y0+y1)/2};
-  });
+  }));
 }
 function track(){
   face=pose=null;
@@ -299,7 +307,7 @@ function loop(now){
       poses=landmarker.detectForVideo(v,now).landmarks;
       faces=findFaces(v,now);
       track();
-      $('count').textContent='v9 · 인식된 사람 '+Math.max(faces.length,poses.length)+'명';
+      $('count').textContent='v10 · 인식된 사람 '+(faces.length||Math.min(poses.length,1))+'명';
     }catch(e){$('count').textContent='인식 오류: '+e.message}
     if(!target){ctx.drawImage(v,0,0,64,64);line=horizon(ctx.getImageData(0,0,64,64).data,64,64)}
     drawBox();update(now);
@@ -386,8 +394,8 @@ $('start').onclick=async()=>{
   try{
     const {PoseLandmarker,FaceDetector,FilesetResolver}=await import(CDN+'/vision_bundle.mjs');
     const files=await FilesetResolver.forVisionTasks(CDN+'/wasm');
-    landmarker=await PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL},runningMode:'VIDEO',numPoses:4});
-    try{detector=await FaceDetector.createFromOptions(files,{baseOptions:{modelAssetPath:FACE},runningMode:'VIDEO',minDetectionConfidence:0.5})}
+    landmarker=await PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL},runningMode:'VIDEO',numPoses:4,minPoseDetectionConfidence:0.65,minPosePresenceConfidence:0.65});
+    try{detector=await FaceDetector.createFromOptions(files,{baseOptions:{modelAssetPath:FACE},runningMode:'VIDEO',minDetectionConfidence:0.7})}
     catch(e){console.error(e);$('count').textContent='얼굴 인식을 못 불러왔어요'}
     setMode('idle');requestAnimationFrame(loop);
   }catch(e){
