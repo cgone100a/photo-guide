@@ -22,6 +22,8 @@ video,#result{position:absolute;inset:0;width:100%;height:100%;object-fit:contai
 #amt{text-align:center;font-size:26px;font-weight:700;color:#ffd60a;padding:0 40px 8px}
 #track{height:10px;background:#333;border-radius:5px;margin-top:6px;overflow:hidden}
 #fill{height:100%;background:#ffd60a;transition:width .2s}
+#flip{position:absolute;right:10px;bottom:10px;background:#000a;z-index:2}
+video.mirror{transform:scaleX(-1)}
 #hint{text-align:center;font-size:15px;color:#bbb;padding:0 12px 10px}
 #cover,#review{position:fixed;inset:0;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:24px;text-align:center}
 #review{justify-content:flex-end}
@@ -34,7 +36,7 @@ video,#result{position:absolute;inset:0;width:100%;height:100%;object-fit:contai
 <div id="app">
   <div id="msg" aria-live="polite"></div>
   <div id="amt" hidden><span id="amtText"></span><div id="track"><div id="fill"></div></div></div>
-  <div id="stage"><video id="video" playsinline muted autoplay></video><div id="box" hidden></div><div id="arrow" aria-hidden="true"></div><div id="count"></div></div>
+  <div id="stage"><video id="video" playsinline muted autoplay></video><div id="box" hidden></div><div id="arrow" aria-hidden="true"></div><div id="count"></div><button class="side" id="flip">셀카</button></div>
   <div id="bar">
     <button class="side" id="voice">소리 켜짐</button>
     <button id="shutter" aria-label="셔터">3</button>
@@ -67,7 +69,9 @@ const TEXT={
   left:'몸을 왼쪽으로 조금 돌리세요',
   right:'몸을 오른쪽으로 조금 돌리세요',
   up:'휴대폰을 위로 살짝 드세요',
-  down:'휴대폰을 아래로 살짝 숙이세요'
+  down:'휴대폰을 아래로 살짝 숙이세요',
+  poleL:'머리 뒤에 선이 있어요. 왼쪽으로 반 걸음',
+  poleR:'머리 뒤에 선이 있어요. 오른쪽으로 반 걸음'
 };
 function judgeScene(roll,pitch){
   if(roll!==null&&roll>6)return 'level';
@@ -175,6 +179,22 @@ function clean(faces){
   }
   return kept;
 }
+function pole(d,w,h,head){
+  const g=(x,y)=>{const i=(y*w+x)*4;return d[i]*0.3+d[i+1]*0.59+d[i+2]*0.11};
+  const hw=head.x1-head.x0, hh=head.y1-head.y0;
+  const y0=Math.max(0,Math.floor((head.y0-hh*1.5)*h)), y1=Math.floor((head.y0-hh*0.4)*h);
+  if(y1-y0<6)return null;
+  const from=Math.max(2,Math.floor((head.x0-hw*0.15)*w)), to=Math.min(w-3,Math.ceil((head.x1+hw*0.15)*w));
+  let best=0,col=0;
+  for(let x=from;x<=to;x++){
+    let n=0;
+    for(let y=y0;y<y1;y++)if(Math.abs(g(x+1,y)-g(x-1,y))>25)n++;
+    const r=n/(y1-y0);
+    if(r>best){best=r;col=x}
+  }
+  if(best<0.85)return null;
+  return col/w>(head.x0+head.x1)/2?'poleR':'poleL';
+}
 function horizon(d,w,h){
   const g=i=>d[i*4]*0.3+d[i*4+1]*0.59+d[i*4+2]*0.11;
   const row=[];
@@ -197,7 +217,7 @@ const MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pos
 const FACE='https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
 const LIMIT=5, unlimited=true;
 const $=id=>document.getElementById(id);
-const ARROW={level:['⟳','0','0',1.15],back:['⇊','0','30px',0.8],closer:['⇈','0','-30px',1.3],left:['⬅','-50px','0',1],right:['➡','50px','0',1],up:['⬆','0','-50px',1],down:['⬇','0','50px',1]};
+const ARROW={level:['⟳','0','0',1.15],back:['⇊','0','30px',0.8],closer:['⇈','0','-30px',1.3],left:['⬅','-50px','0',1],right:['➡','50px','0',1],up:['⬆','0','-50px',1],down:['⬇','0','50px',1],poleL:['⬅','-50px','0',1],poleR:['➡','50px','0',1]};
 let landmarker=null, poses=[], target=null, pitch=null, pose=null, roll=null, mode='idle', count=3, task=null, goodSince=0, voice=true, last=0, lastVideoTime=-1, shotGuided=false, blob=null;
 
 const today=()=>new Date().toLocaleDateString('sv');
@@ -205,13 +225,24 @@ function used(){try{const d=JSON.parse(localStorage.getItem('guide-use'));return
 function addUse(){try{localStorage.setItem('guide-use',JSON.stringify({day:today(),n:used()+1}))}catch{}}
 function showLeft(){$('left').textContent=unlimited?'시험 모드':'오늘 '+Math.max(0,LIMIT-used())+'번 남음'}
 
+let selfie=false, stream=null;
+const SELF={nobody:'얼굴이 보이게 해 주세요',back:'팔을 조금 더 뻗으세요',closer:'휴대폰을 조금 가까이 하세요',
+  left:'휴대폰을 오른쪽으로 조금 옮기세요',right:'휴대폰을 왼쪽으로 조금 옮기세요',up:'휴대폰을 조금 올리세요',down:'휴대폰을 조금 내리세요',
+  poleL:'머리 뒤에 선이 있어요. 휴대폰을 오른쪽으로',poleR:'머리 뒤에 선이 있어요. 휴대폰을 왼쪽으로'};
+const words=k=>(selfie&&SELF[k])||TEXT[k];
+const FLIP={left:'right',right:'left',poleL:'poleR',poleR:'poleL'};
+async function openCamera(){
+  stream?.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:selfie?'user':'environment',width:{ideal:1920},height:{ideal:1440}}});
+  $('video').srcObject=stream;$('video').classList.toggle('mirror',selfie);await $('video').play();
+}
 function say(text){
   if($('msg').textContent===text)return;
   $('msg').textContent=text;
   if(voice&&window.speechSynthesis){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='ko-KR';speechSynthesis.speak(u)}
 }
 function arrow(key){
-  const a=ARROW[key], el=$('arrow');
+  const a=ARROW[(selfie&&FLIP[key])||key], el=$('arrow');
   el.textContent=a?a[0]:'';
   if(a){el.style.setProperty('--x',a[1]);el.style.setProperty('--y',a[2]);el.style.setProperty('--s',a[3])}
 }
@@ -220,11 +251,11 @@ function setMode(m){
   $('shutter').classList.toggle('ready',m==='ready');
   $('shutter').textContent=m==='guide'?count:m==='ready'?'찰칵':'3';
   if(m!=='guide'){arrow(null);progress(null)}
-  if(m==='idle')say('인물은 사람을 터치, 풍경은 셔터');
+  if(m==='idle')say(selfie?'셀카예요. 셔터를 누르세요':'인물은 사람을 터치, 풍경은 셔터');
   if(m==='ready')say('좋아요! 지금 찍으세요');
 }
 let first=0;
-const measure=key=>amount(key,{p:target?pose:null,faces,main:target&&useFace()?face:null,roll,pitch,line});
+const measure=key=>selfie&&key!=='level'?null:amount(key,{p:target?pose:null,faces,main:target&&useFace()?face:null,roll,pitch,line});
 function progress(key){
   const a=key&&measure(key);
   $('amt').hidden=!a;
@@ -234,7 +265,7 @@ function progress(key){
   $('fill').style.width=Math.round(100*(1-a.n/first)*0.9+10)+'%';
 }
 function show(key){
-  task=key;first=0;arrow(key);say(TEXT[key]);progress(key);
+  task=key;first=0;arrow(key);say(words(key));progress(key);
   const a=measure(key);
   if(a&&voice&&window.speechSynthesis){const u=new SpeechSynthesisUtterance('약 '+a.n+a.unit);u.lang='ko-KR';speechSynthesis.speak(u)}
 }
@@ -243,7 +274,28 @@ let line=null, detector=null, faces=[], face=null;
 const small=document.createElement('canvas');small.width=small.height=64;
 const ctx=small.getContext('2d',{willReadFrequently:true});
 const useFace=()=>faces.length>1||!pose;
-const current=()=>target?(useFace()?judgeFaces(faces,face,roll):judge(pose,roll)):judgeScene(roll,pitch)||judgeHorizon(line);
+let behind=null, seenPole=null, seenCount=0;
+function headBox(){
+  if(face)return face;
+  const a=pose&&pose[7], b=pose&&pose[8];
+  if(!a||!b)return null;
+  const w=Math.abs(a.x-b.x), v=$('video'), hh=w*v.videoWidth/v.videoHeight, x0=Math.min(a.x,b.x), y0=pose[2].y-hh*0.5;
+  return {x0,x1:x0+w,y0,y1:y0+hh};
+}
+const big=document.createElement('canvas');
+const bctx=big.getContext('2d',{willReadFrequently:true});
+function findPole(v){
+  const head=target&&headBox();
+  let found=null;
+  if(head){
+    big.width=120;big.height=Math.round(120*v.videoHeight/v.videoWidth);
+    bctx.drawImage(v,0,0,big.width,big.height);
+    found=pole(bctx.getImageData(0,0,big.width,big.height).data,big.width,big.height,head);
+  }
+  seenCount=found===seenPole?seenCount+1:0;seenPole=found;
+  if(!found||seenCount>=3)behind=found;
+}
+const current=()=>selfie&&face&&face.y1-face.y0>0.6?'back':target?((useFace()?judgeFaces(faces,face,roll):judge(pose,roll))||behind):judgeScene(roll,pitch)||judgeHorizon(line);
 function frame(){
   const v=$('video'), k=Math.min(v.clientWidth/v.videoWidth,v.clientHeight/v.videoHeight);
   const w=v.videoWidth*k, h=v.videoHeight*k;
@@ -254,7 +306,7 @@ function drawBox(){
   el.hidden=!b;
   if(!b)return;
   const f=frame();
-  Object.assign(el.style,{left:f.x+b.x0*f.w+'px',top:f.y+b.y0*f.h+'px',width:(b.x1-b.x0)*f.w+'px',height:(b.y1-b.y0)*f.h+'px'});
+  Object.assign(el.style,{left:f.x+(selfie?1-b.x1:b.x0)*f.w+'px',top:f.y+b.y0*f.h+'px',width:(b.x1-b.x0)*f.w+'px',height:(b.y1-b.y0)*f.h+'px'});
 }
 function findFaces(v,now){
   if(!detector)return [];
@@ -266,6 +318,7 @@ function findFaces(v,now){
 }
 function track(){
   face=pose=null;
+  if(selfie){face=faces[0]||null;target={x:.5,y:.5,face:true};return}
   if(!target)return;
   let dist=0.2;
   for(const f of faces){const d=Math.hypot(f.cx-target.x,f.cy-target.y);if(d<dist){face=f;dist=d}}
@@ -288,9 +341,9 @@ function update(now){
   }
   if(mode!=='guide')return;
   const issue=current();
-  if(issue==='nobody'){goodSince=0;arrow(null);progress(null);say(TEXT.nobody);return}
+  if(issue==='nobody'){goodSince=0;arrow(null);progress(null);say(words('nobody'));return}
   if(task==='nobody'){if(issue)show(issue);else setMode('ready');return}
-  if(issue===task){goodSince=0;arrow(task);say(TEXT[task]);progress(task);return}
+  if(issue===task){goodSince=0;arrow(task);say(words(task));progress(task);return}
   if(!goodSince)goodSince=now;
   if(now-goodSince<700)return;
   goodSince=0;count--;
@@ -307,9 +360,10 @@ function loop(now){
       poses=landmarker.detectForVideo(v,now).landmarks;
       faces=findFaces(v,now);
       track();
-      $('count').textContent='v10 · 인식된 사람 '+(faces.length||Math.min(poses.length,1))+'명';
+      $('count').textContent='v12 · 인식된 사람 '+(faces.length||Math.min(poses.length,1))+'명';
     }catch(e){$('count').textContent='인식 오류: '+e.message}
     if(!target){ctx.drawImage(v,0,0,64,64);line=horizon(ctx.getImageData(0,0,64,64).data,64,64)}
+    findPole(v);
     drawBox();update(now);
   }
   requestAnimationFrame(loop);
@@ -329,7 +383,9 @@ function capture(guided){
   const v=$('video');
   if(!v.videoWidth)return say('카메라 화면이 아직 없어요');
   const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
-  c.getContext('2d').drawImage(v,0,0);
+  const cx=c.getContext('2d');
+  if(selfie){cx.translate(c.width,0);cx.scale(-1,1)}
+  cx.drawImage(v,0,0);
   shotGuided=guided;
   c.toBlob(b=>{
     if(!b)return say('사진을 만들지 못했어요');
@@ -340,7 +396,7 @@ function capture(guided){
 
 $('stage').addEventListener('pointerdown',e=>{
   const v=$('video');
-  if(!landmarker||!v.videoWidth)return;
+  if(!landmarker||!v.videoWidth||selfie||e.target.id==='flip')return;
   const r=v.getBoundingClientRect(), f=frame();
   const x=(e.clientX-r.left-f.x)/f.w, y=(e.clientY-r.top-f.y)/f.h;
   const tapped=hit(faces,x,y);
@@ -357,8 +413,14 @@ const release=()=>clearTimeout(timer);
 $('shutter').addEventListener('pointerdown',press);
 for(const n of ['pointerup','pointercancel','pointerleave','touchend'])$('shutter').addEventListener(n,release);
 $('shutter').addEventListener('click',()=>{release();if(long){long=false;return}tap()});
+$('flip').onclick=async()=>{
+  selfie=!selfie;target=pose=face=behind=null;poses=[];faces=[];$('box').hidden=true;
+  try{await openCamera()}catch(e){selfie=!selfie;await openCamera().catch(()=>{});say('카메라를 바꾸지 못했어요')}
+  $('flip').textContent=selfie?'뒤 카메라':'셀카';
+  if(landmarker)setMode('idle');
+};
 $('voice').onclick=()=>{voice=!voice;$('voice').textContent=voice?'소리 켜짐':'소리 꺼짐';if(!voice)window.speechSynthesis?.cancel()};
-$('again').onclick=()=>{$('review').hidden=true;target=pose=face=null;drawBox();setMode('idle')};
+$('again').onclick=()=>{$('review').hidden=true;target=pose=face=behind=null;drawBox();setMode('idle')};
 $('save').onclick=async()=>{
   const file=new File([blob],'photo-'+Date.now()+'.jpg',{type:'image/jpeg'});
   if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]})}catch{}return}
@@ -384,8 +446,7 @@ $('start').onclick=async()=>{
     }
     window.speechSynthesis?.speak(new SpeechSynthesisUtterance(''));
     addEventListener('devicemotion',onMotion);
-    const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1440}}});
-    $('video').srcObject=stream;await $('video').play();
+    await openCamera();
   }catch(e){
     $('err').textContent='카메라를 켤 수 없어요. 카메라 권한을 허용하고, https 주소로 열었는지 확인해 주세요.';
     return;
